@@ -1,0 +1,142 @@
+# ===================================================
+#  团结引擎 / Unity Engine .gitignore
+# ===================================================
+
+# ------------------- 忽略操作系统/IDE 生成的文件 -------------------
+# macOS
+.DS_Store
+._*
+Thumbs.db
+
+# Windows
+Desktop.ini
+
+# Linux
+*~
+
+# ------------------- IDE / 编辑器 -------------------
+# Visual Studio
+.vs/
+*.csproj
+*.sln
+*.user
+*.userosscache
+*.suo
+*.userprefs
+
+# JetBrains Rider
+.idea/
+*.sln.DotSettings.user
+
+# Visual Studio Code
+.vscode/
+*.code-workspace
+
+# ------------------- 团结引擎 / Unity 核心忽略 -------------------
+
+# [Ll]ibrary/ — 资源导入后的本地缓存（非常大，由编辑器自动生成）
+[Ll]ibrary/
+
+# [Tt]emp/ — 编辑器运行时临时文件
+[Tt]emp/
+
+# [Oo]bj/ — 构建过程中间文件
+[Oo]bj/
+
+# [Bb]uild/ — 构建输出目录
+[Bb]uild/
+[Bb]uilds/
+
+# [Ll]ogs/ — 编辑器/运行时日志
+[Ll]ogs/
+
+# [Mm]emoryCaptures/ — 内存分析捕获
+[Mm]emoryCaptures/
+
+# ------------------- 资源导入中间文件 -------------------
+
+# *.rsp 编译响应文件（有时需要保留，如果不保留请取消注释）
+# *.rsp
+
+# Asset meta 文件通常需要保留，不忽略
+# *.meta  （默认不忽略，若不需要版本控制可取消注释）
+
+# ------------------- 材质/烘焙相关 -------------------
+
+# 反射探针烘焙数据（可重新生成，但通常建议保留）
+# [Aa]ssets/[Rr]eflectionProbes/
+
+# 光照贴图烘焙数据
+# *.lighting
+
+# ------------------- 崩溃/错误报告 -------------------
+
+# 编辑器崩溃日志
+Crashlytics/
+crashlytics/
+CrashReport*.log
+error.log
+*_BackUpThisFolder_ButDontShipItWithYourGame
+
+# ------------------- 包管理 -------------------
+
+# 包缓存（团结引擎 Package Manager 本地缓存）
+[Pp]ackages/
+# 但保留包清单文件
+![Pp]ackages/manifest.json
+![Pp]ackages/packages-lock.json
+# 如果使用自定义本地包，需要保留
+# ![Pp]ackages/
+
+# ------------------- 第三方/插件 -------------------
+
+# *.unitypackage — 导出的包文件
+*.unitypackage
+
+# ------------------- 资源服务器 -------------------
+
+# Unity / 团结引擎 资源服务器缓存
+[Aa]sset[Tt]emp/
+
+# ------------------- 内部版本 -------------------
+
+# Unity 编辑器中用户特定的项目设置
+[Uu]ser[Ss]ettings/
+
+# ------------------- 自动生成的资源 -------------------
+
+# NavMesh 数据生成（可重新生成）
+# *.asset  （NavMesh 通常为 .asset，默认保留）
+
+# ------------------- 视频/音频（可能是大文件） -------------------
+# 根据需要取消注释
+# *.mp4
+# *.mov
+# *.avi
+# *.wav
+# *.mp3
+# *.ogg
+
+# ------------------- 排除特定文件类型 -------------------
+
+# 自动保存
+*.autosave
+
+# 压缩包
+*.zip
+*.rar
+*.7z
+*.tar
+*.gz
+
+# 备份文件
+*.bak
+*.orig
+
+# ===================================================
+#  自定义补充（根据项目需要调整）
+# ===================================================
+
+# 如果你需要保留某些被忽略的内容，使用 ! 前缀
+# 例如：保留 Build 目录中的某个配置
+# ![Bb]uild/Config.meta
