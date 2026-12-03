@@ -1,0 +1,102 @@
+{
+  "materials": [
+    {
+      "name": "冷白硬壳",
+      "color": "#E5E5EE",
+      "roughness": 0.46,
+      "metallic": 0.12,
+      "emission": 0.0
+    },
+    {
+      "name": "淡紫内壳",
+      "color": "#BDB7CF",
+      "roughness": 0.46,
+      "metallic": 0.16,
+      "emission": 0.0
+    },
+    {
+      "name": "深炭关节",
+      "color": "#30303A",
+      "roughness": 0.48,
+      "metallic": 0.34,
+      "emission": 0.0
+    },
+    {
+      "name": "石墨饰件",
+      "color": "#4B495A",
+      "roughness": 0.34,
+      "metallic": 0.5,
+      "emission": 0.0
+    },
+    {
+      "name": "钛灰五金",
+      "color": "#817F95",
+      "roughness": 0.29,
+      "metallic": 0.65,
+      "emission": 0.0
+    },
+    {
+      "name": "紫色发盔",
+      "color": "#7250BE",
+      "roughness": 0.44,
+      "metallic": 0.16,
+      "emission": 0.0
+    },
+    {
+      "name": "深紫接缝",
+      "color": "#382854",
+      "roughness": 0.45,
+      "metallic": 0.19,
+      "emission": 0.0
+    },
+    {
+      "name": "浅紫饰条",
+      "color": "#A386E2",
+      "roughness": 0.42,
+      "metallic": 0.22,
+      "emission": 0.0
+    },
+    {
+      "name": "青蓝额灯",
+      "color": "#58E5F4",
+      "roughness": 0.27,
+      "metallic": 0.14,
+      "emission": 1.6
+    },
+    {
+      "name": "面部装甲",
+      "color": "#F1ECF5",
+      "roughness": 0.49,
+      "metallic": 0.0,
+      "emission": 0.0
+    },
+    {
+      "name": "眼白",
+      "color": "#F1EDF9",
+      "roughness": 0.26,
+      "metallic": 0.0,
+      "emission": 0.0
+    },
+    {
+      "name": "紫色虹膜",
+      "color": "#7457B9",
+      "roughness": 0.28,
+      "metallic": 0.08,
+      "emission": 0.0
+    },
+    {
+      "name": "深色瞳线",
+      "color": "#21192E",
+      "roughness": 0.42,
+      "metallic": 0.0,
+      "emission": 0.0
+    },
+    {
+      "name": "眼部高光",
+      "color": "#FCF8FF",
+      "roughness": 0.25,
+      "metallic": 0.0,
+      "emission": 0.1
+    }
+  ]
+}

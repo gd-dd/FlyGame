@@ -80,13 +80,8 @@ error.log
 
 # ------------------- 包管理 -------------------
 
-# 包缓存（团结引擎 Package Manager 本地缓存）
-[Pp]ackages/
-# 但保留包清单文件
-![Pp]ackages/manifest.json
-![Pp]ackages/packages-lock.json
-# 如果使用自定义本地包，需要保留
-# ![Pp]ackages/
+# 包声明与锁文件需要版本控制；导入缓存已由 Library/ 规则排除。
+# 不忽略 Packages/，以便保存 manifest.json、packages-lock.json 和本地自定义包。
 
 # ------------------- 第三方/插件 -------------------
 
@@ -140,3 +135,7 @@ error.log
 # 如果你需要保留某些被忽略的内容，使用 ! 前缀
 # 例如：保留 Build 目录中的某个配置
 # ![Bb]uild/Config.meta
+
+# 本机 Codely 安装与会话状态（已跟踪的旧文件保持原样）
+.codely-cli/
+.com-unity-codely.json
