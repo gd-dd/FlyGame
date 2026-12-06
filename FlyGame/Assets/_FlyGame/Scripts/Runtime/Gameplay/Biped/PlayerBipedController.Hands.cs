@@ -11,7 +11,6 @@ namespace FlyGame.Characters
             internal Vector3 Position;
             internal Vector3 Velocity;
             internal BipedGround.Contact Grip;
-            internal Vector3 GripWristOffset;
         }
 
         private struct ArmChain
@@ -21,7 +20,6 @@ namespace FlyGame.Characters
             internal Vector3 Shoulder;
             internal Vector3 Wrist;
             internal float Reach;
-            internal float RestReach;
             internal float Mass;
         }
 
@@ -82,7 +80,8 @@ namespace FlyGame.Characters
         private Vector3? UpdateHand(int side, float dt)
         {
             HandReach hand = hands[side];
-            if (!pose.TryGetArmGeometry(side, out Vector3 shoulder, out Vector3 wrist, out float reach, out float mass))
+            if (!pose.TryGetArmGeometry(side, out Vector3 shoulder, out Vector3 wrist, out Vector3 forearm,
+                out float reach, out float mass))
             {
                 ResetHand(hand);
                 return null;
@@ -112,7 +111,6 @@ namespace FlyGame.Characters
             float frequency = Mathf.Sqrt(acceleration / Mathf.Max(0.001f, reach));
             ReadHandShape(arm.Hand, reach, out float radius, out float palmLength);
             Vector3 aim = upperLookDirection.sqrMagnitude > 0f ? upperLookDirection : fore;
-            Vector3 palmOffset = aim * palmLength;
             Vector3 target = shoulder + aim * reach;
             if (!held)
             {
@@ -121,19 +119,19 @@ namespace FlyGame.Characters
                     target = shoulder - Up * reach;
             }
 
+            target = pose.ConstrainHandTarget(side, shoulder, target, out _);
             if (hand.Grip.IsValid)
             {
                 hand.Grip.Sample(out Vector3 point, out Vector3 normal, out Vector3 surfaceVelocity);
-                Vector3 anchoredWrist = point + hand.Grip.RestoreDirection(hand.GripWristOffset);
-                Vector3 span = anchoredWrist - shoulder;
-                if (span.magnitude <= reach + ContactSkin)
+                if (TryReachGrip(side, shoulder, forearm, point, normal, radius, palmLength, out Vector3 anchoredWrist))
                 {
+                    Vector3 span = anchoredWrist - shoulder;
                     Vector3 direction = span.normalized;
-                    float extension = Mathf.Max(0f, span.magnitude - arm.RestReach);
+                    float extension = span.magnitude - pose.ArmMinimumReach(side);
                     float separating = Vector3.Dot(surfaceVelocity - shoulderVelocity, direction);
                     float tension = massAtWrist * Vector3.Dot(HandDrive(direction * extension,
                         direction * -separating, frequency, dt), direction);
-                    Vector3 pull = direction * Mathf.Clamp(tension, 0f, armForce);
+                    Vector3 pull = direction * Mathf.Clamp(tension, -armForce, armForce);
                     float compression = Vector3.Dot(anchoredWrist - target, normal);
                     if (compression > 0f && IsHandSupportNormal(normal))
                     {
@@ -157,26 +155,24 @@ namespace FlyGame.Characters
             Vector3 drive = HandDrive(target - hand.Position, hand.Velocity - shoulderVelocity, frequency, dt)
                 - GravityAcceleration;
             hand.Velocity += (Vector3.ClampMagnitude(drive, acceleration) + GravityAcceleration) * dt;
-            Vector3 next = hand.Position + hand.Velocity * dt;
-            Vector3 fromShoulder = next - shoulder;
-            if (fromShoulder.sqrMagnitude > reach * reach)
+            Vector3 intended = hand.Position + hand.Velocity * dt;
+            Vector3 next = pose.ConstrainHandTarget(side, shoulder, intended, out Vector3 nextForearm);
+            Vector3 blocked = intended - next;
+            if (blocked.sqrMagnitude > 0.000001f)
             {
-                Vector3 axis = fromShoulder.normalized;
-                next = shoulder + axis * reach;
+                Vector3 axis = blocked.normalized;
                 hand.Velocity -= axis * Mathf.Max(0f, Vector3.Dot(hand.Velocity - shoulderVelocity, axis));
             }
 
-            if (held && TryGrab(hand.Position + palmOffset, next + palmOffset, radius, out BipedGround.Contact grip))
+            if (held && TryGrab(wrist + forearm * palmLength, next + nextForearm * palmLength,
+                radius, out BipedGround.Contact grip))
             {
                 grip.Sample(out Vector3 point, out Vector3 normal, out Vector3 surfaceVelocity);
-                Vector3 wristOffset = normal * radius - palmOffset;
-                Vector3 anchoredWrist = point + wristOffset;
-                if ((anchoredWrist - shoulder).magnitude <= reach + ContactSkin)
+                if (TryReachGrip(side, shoulder, nextForearm, point, normal, radius, palmLength, out Vector3 anchoredWrist))
                 {
                     hand.Grip = grip;
-                    hand.GripWristOffset = grip.StoreDirection(wristOffset);
-                    next = anchoredWrist;
                     hand.Velocity = surfaceVelocity;
+                    next = anchoredWrist;
                 }
             }
 
@@ -187,6 +183,17 @@ namespace FlyGame.Characters
                 return null;
             }
             return hand.Position;
+        }
+
+        private bool TryReachGrip(int side, Vector3 shoulder, Vector3 forearm, Vector3 point, Vector3 normal,
+            float radius, float palmLength, out Vector3 wrist)
+        {
+            Vector3 palmTarget = point + normal * radius;
+            wrist = pose.ConstrainHandTarget(side, shoulder, palmTarget - forearm * palmLength, out forearm);
+            wrist = pose.ConstrainHandTarget(side, shoulder, palmTarget - forearm * palmLength, out forearm);
+            Vector3 separation = wrist + forearm * palmLength - point;
+            float contactDistance = radius + ContactSkin;
+            return Vector3.Dot(separation, normal) >= 0f && separation.sqrMagnitude <= contactDistance * contactDistance;
         }
 
         private bool BeginHandRecovery()
@@ -257,7 +264,7 @@ namespace FlyGame.Characters
 
             float missingHeight = Mathf.Max(0f, settleHeight - height);
             float desiredSpeed = Mathf.Sqrt(2f * gravity * missingHeight);
-            float totalMass = Mathf.Max(body.mass, commandedMass);
+            float totalMass = Mathf.Max(body.mass, pose.ConnectedMass);
             float availableForce = 0f;
             foreach (RecoveryContact contact in recoveryContacts)
                 availableForce += contact.Force;
@@ -355,7 +362,7 @@ namespace FlyGame.Characters
             arm = new ArmChain
             {
                 Hand = hand, Upper = upper, Shoulder = shoulder, Wrist = wrist,
-                Reach = reach, RestReach = Mathf.Abs(upperLength - lowerLength),
+                Reach = reach,
                 Mass = hand.Body.mass + lower.Body.mass + upper.Body.mass
             };
             return true;
@@ -385,7 +392,7 @@ namespace FlyGame.Characters
             }
             // 用腿的单位线密度承力估算手臂肌力。只有手臂时以角色总重量作为承力标尺。
             return density > 0f ? force / density * mass / Mathf.Max(0.001f, reach)
-                : Mathf.Max(commandedMass, mass) * GravityAcceleration.magnitude;
+                : Mathf.Max(pose.ConnectedMass, mass) * GravityAcceleration.magnitude;
         }
 
         private Collider[] GetHandShapes(HandLimb hand)

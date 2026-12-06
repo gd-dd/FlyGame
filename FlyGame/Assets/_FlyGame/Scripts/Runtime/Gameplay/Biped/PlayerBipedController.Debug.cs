@@ -96,7 +96,7 @@ namespace FlyGame.Characters
 
         [FormerlySerializedAs("showBalanceCone")]
         [SerializeField, InspectorName("显示落脚预测")]
-        [Tooltip("显示预测髋部、候选落脚方向与落脚触发高度。颜色由蓝到橙表示落脚紧迫度上升。")]
+        [Tooltip("显示当前全身质心、目标重心点、预测髋部、候选落脚方向与落脚触发高度。")]
         private bool showLandingPrediction;
 
         [SerializeField, InspectorName("显示盆骨冲击接触")]
@@ -161,7 +161,17 @@ namespace FlyGame.Characters
             if (showFootContacts)
                 DrawFootContacts();
             if (showLandingPrediction)
+            {
+                if (groundFrame.Valid && !player.IsRagdoll)
+                {
+                    Color balanceColor = new Color(0.36f, 0.98f, 0.82f);
+                    DrawDebugMarker(CenterOfMass, 0.025f, balanceColor, "全身质心");
+                    DrawDebugMarker(TargetBalancePoint, 0.030f, balanceColor,
+                        $"目标重心点 · {Vector3.Angle(-Up, TargetBalanceDirection):F1}°");
+                    Gizmos.DrawLine(PelvisPosition, TargetBalancePoint);
+                }
                 DrawLandingPrediction();
+            }
             if (showImpactContacts)
                 DrawImpactContacts();
 

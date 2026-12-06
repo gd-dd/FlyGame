@@ -87,7 +87,11 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: 
   armSwingAngle: 45
-  hipTwistAngle: 14
+  elbowInwardAngle: 15
+  hipTwistAngle: 20
+  waistCounterTwistAngle: 11
+  gazeJointLimit: 30
+  gazeHeadPitchLimit: 60
   headStability: 0.76
 --- !u!114 &1958344858876801416
 MonoBehaviour:

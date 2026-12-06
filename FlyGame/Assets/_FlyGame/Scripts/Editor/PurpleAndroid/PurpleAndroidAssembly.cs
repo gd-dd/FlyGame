@@ -122,16 +122,20 @@ namespace FlyGame.EditorTools
                 body.drag = 0.69f;
                 body.angularDrag = 8f;
 
-                GameObject model = AssetDatabase.LoadAssetAtPath<GameObject>(ModelDir + "/" + spec.Name + ".fbx");
-                var visual = (GameObject)PrefabUtility.InstantiatePrefab(model, root.transform);
-                visual.name = "外观";
-                visual.transform.localPosition = Vector3.zero;
+                GameObject visual = InstantiateVisual(spec, root.transform);
                 AddColliders(root.transform, spec);
                 foreach (KeyValuePair<string, Vector3> socket in spec.Sockets)
                 {
                     Transform point = NewObject(socket.Key, preview).transform;
                     point.SetParent(root.transform, false);
                     point.localPosition = socket.Value - spec.Origin;
+                }
+                if (spec.Kind == PartKind.Body)
+                    BuildTorsoRig(root.transform, visual, spec);
+                else if (spec.Kind == PartKind.Head)
+                {
+                    PrefabUtility.UnpackPrefabInstance(visual, PrefabUnpackMode.Completely, InteractionMode.AutomatedAction);
+                    Object.DestroyImmediate(NeckMesh(visual).gameObject);
                 }
                 foreach (Collider collider in root.GetComponentsInChildren<Collider>())
                     collider.enabled = false;
@@ -144,6 +148,86 @@ namespace FlyGame.EditorTools
             {
                 Object.DestroyImmediate(root);
             }
+        }
+
+        private static GameObject InstantiateVisual(PartSpec spec, Transform parent)
+        {
+            GameObject model = AssetDatabase.LoadAssetAtPath<GameObject>(ModelDir + "/" + spec.Name + ".fbx");
+            var visual = (GameObject)PrefabUtility.InstantiatePrefab(model, parent);
+            visual.name = "外观";
+            visual.transform.localPosition = Vector3.zero;
+            return visual;
+        }
+
+        private static void BuildTorsoRig(Transform body, GameObject visual, PartSpec spec)
+        {
+            Transform leftHip = body.Find("左髋关节");
+            Transform rightHip = body.Find("右髋关节");
+            Transform leftShoulder = body.Find("左肩关节");
+            Transform rightShoulder = body.Find("右肩关节");
+            Transform neckAnchor = body.Find("颈关节");
+            Vector3 hips = (leftHip.position + rightHip.position) * 0.5f;
+            Vector3 shoulders = (leftShoulder.position + rightShoulder.position) * 0.5f;
+            Vector3 waist = Vector3.Lerp(hips, shoulders, 0.38f);
+            Transform pelvis = NewChild(body, "盆骨骨骼");
+            Transform abdomen = NewChild(pelvis, "腹部骨骼");
+            Transform chest = NewChild(abdomen, "胸腔骨骼");
+            Transform neck = NewChild(chest, "脖子骨骼");
+            pelvis.position = hips;
+            abdomen.position = waist;
+            chest.position = Vector3.Lerp(waist, shoulders, 0.40f);
+            neck.position = neckAnchor.position;
+
+            var regions = new Dictionary<string, Transform>
+            {
+                { "盆骨壳与内芯", pelvis },
+                { "深色腰机构", abdomen },
+                { "收腰腹壳", abdomen },
+                { "背侧胸壳", chest },
+                { "胸前冷白壳", chest },
+                { "领口识别扣", chest },
+                { "颈座外圈", chest }
+            };
+            PrefabUtility.UnpackPrefabInstance(visual, PrefabUnpackMode.Completely, InteractionMode.AutomatedAction);
+            foreach (MeshRenderer renderer in visual.GetComponentsInChildren<MeshRenderer>(true))
+            {
+                string region = MeshRegion(renderer);
+                Require(regions.TryGetValue(region, out Transform bone), $"找不到身体网格“{region}”的独立骨骼。");
+                renderer.transform.SetParent(bone, true);
+                regions.Remove(region);
+            }
+            Require(regions.Count == 0, $"身体 FBX 缺少网格：{string.Join("、", regions.Keys)}。");
+            Object.DestroyImmediate(visual);
+
+            PartSpec head = Parts.Single(part => part.Kind == PartKind.Head);
+            GameObject headVisual = InstantiateVisual(head, body);
+            headVisual.transform.localPosition = head.Origin - spec.Origin;
+            PrefabUtility.UnpackPrefabInstance(headVisual, PrefabUnpackMode.Completely, InteractionMode.AutomatedAction);
+            NeckMesh(headVisual).transform.SetParent(neck, true);
+            Object.DestroyImmediate(headVisual);
+
+            leftHip.SetParent(pelvis, true);
+            rightHip.SetParent(pelvis, true);
+            leftShoulder.SetParent(chest, true);
+            rightShoulder.SetParent(chest, true);
+            neckAnchor.SetParent(neck, true);
+            var binding = new SerializedObject(body.gameObject.AddComponent<BipedTorsoRig>());
+            binding.FindProperty("pelvis").objectReferenceValue = pelvis;
+            binding.FindProperty("abdomen").objectReferenceValue = abdomen;
+            binding.FindProperty("chest").objectReferenceValue = chest;
+            binding.FindProperty("neck").objectReferenceValue = neck;
+            binding.ApplyModifiedPropertiesWithoutUndo();
+        }
+
+        private static MeshRenderer NeckMesh(GameObject head) => head.GetComponentsInChildren<MeshRenderer>(true)
+            .Single(renderer => MeshRegion(renderer) == "颈部组件");
+
+        private static string MeshRegion(MeshRenderer renderer)
+        {
+            const string suffix = "_网格";
+            return renderer.name.EndsWith(suffix, StringComparison.Ordinal)
+                ? renderer.name.Substring(0, renderer.name.Length - suffix.Length)
+                : renderer.name;
         }
 
         private static Limb AddLimb(GameObject root, PartKind kind)

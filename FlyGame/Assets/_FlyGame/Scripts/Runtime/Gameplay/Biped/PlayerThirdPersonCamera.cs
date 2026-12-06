@@ -35,11 +35,11 @@ namespace FlyGame.Characters
 
         [SerializeField, InspectorName("最小俯角（度）")]
         [Tooltip("环绕时允许的俯角下限。负值允许从下方仰视角色。")]
-        private float minPitch = -45f;
+        private float minPitch = -90f;
 
         [SerializeField, InspectorName("最大俯角（度）")]
         [Tooltip("环绕时允许的俯角上限。值越大，镜头越能从高处俯视。")]
-        private float maxPitch = 68f;
+        private float maxPitch = 90f;
 
         [Header("快速转镜侧倾")]
         [SerializeField, InspectorName("最大侧倾角（度）")]
@@ -165,14 +165,20 @@ namespace FlyGame.Characters
             if (ownsCursor && Cursor.lockState == CursorLockMode.Locked)
             {
                 yawDelta = Input.GetAxisRaw("Mouse X") * lookSensitivity;
-                orbitForward = Quaternion.AngleAxis(yawDelta, orbitUp) * orbitForward;
-                pitch = ClampPitch(pitch - Input.GetAxisRaw("Mouse Y") * lookSensitivity);
+                ApplyOrbitInput(yawDelta, -Input.GetAxisRaw("Mouse Y") * lookSensitivity);
             }
 
             float yawSpeed = yawDelta / Mathf.Max(0.0001f, deltaTime);
             float rollAmount = Mathf.InverseLerp(rollStartSpeed, fullRollSpeed, Mathf.Abs(yawSpeed));
             float targetRoll = -Mathf.Sign(yawSpeed) * maxRoll * rollAmount;
             roll = Mathf.Lerp(roll, targetRoll, BlendFactor(rollSmoothTime, deltaTime));
+        }
+
+        private void ApplyOrbitInput(float yawDelta, float pitchDelta)
+        {
+            if (yawDelta != 0f)
+                orbitForward = PlanarHeading(Quaternion.AngleAxis(yawDelta, orbitUp) * orbitForward, orbitUp);
+            pitch = ClampPitch(pitch + pitchDelta);
         }
 
         private void LateUpdate()
@@ -291,7 +297,7 @@ namespace FlyGame.Characters
                 return;
 
             Vector3 axis = (obstacleProbeEnd - obstacleProbeOrigin).normalized;
-            Vector3 side = Vector3.Cross(axis, orbitUp).normalized * obstacleProbeRadius;
+            Vector3 side = PlanarRight * obstacleProbeRadius;
             Vector3 top = Vector3.Cross(side, axis);
             Color previousColor = Gizmos.color;
             Gizmos.color = Color.cyan;

@@ -887,8 +887,8 @@ MonoBehaviour:
   focusSmoothTime: 0.09
   lookSensitivity: 4
   initialPitch: 16
-  minPitch: -45
-  maxPitch: 68
+  minPitch: -90
+  maxPitch: 90
   maxRoll: 2.5
   fullRollSpeed: 480
   rollSmoothTime: 0.12

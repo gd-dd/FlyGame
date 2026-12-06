@@ -76,7 +76,9 @@ namespace FlyGame.EditorTools
                 $"部件安装轴向与旧玩家不同：{spec.Name}。");
             foreach (KeyValuePair<string, Vector3> locator in spec.Sockets)
             {
-                Transform point = limb.transform.Find(locator.Key);
+                Transform point = spec.Kind == PartKind.Body
+                    ? limb.GetComponentsInChildren<Transform>(true).SingleOrDefault(candidate => candidate.name == locator.Key)
+                    : limb.transform.Find(locator.Key);
                 Require(point != null && Vector3.Distance(point.position, locator.Value) <= CalibrationTolerance,
                     $"部件的段长或安装点超出 1 毫米容差：{spec.Name}/{locator.Key}。");
             }

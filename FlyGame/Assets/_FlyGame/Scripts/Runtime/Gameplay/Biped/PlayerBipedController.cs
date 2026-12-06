@@ -62,6 +62,7 @@ namespace FlyGame.Characters
             internal Vector3 Point;
             internal Vector3 Normal;
             internal Vector3 Velocity;
+            internal Vector3 BalancePoint;
             internal float TargetClearance;
             internal float Error;
             internal float LandingReserve;
@@ -88,9 +89,9 @@ namespace FlyGame.Characters
         private float originalAngularSpeed;
         private float originalLinearDrag;
         private bool originalUseGravity;
+        private bool originalAutomaticCenterOfMass;
         private Vector3 originalCenterOfMass;
         private int topology;
-        private float commandedMass;
         private Vector3 previousVelocity;
         private Vector3 fore = Vector3.forward;
         private Vector3 input;
@@ -105,8 +106,7 @@ namespace FlyGame.Characters
         private Vector3 lastSurfaceVelocity;
         private float stunUntil;
         private bool recoveryRequested;
-        private bool initialStepPending;
-        private bool quietStanding;
+        private float stillness;
         private Vector3 upperLookDirection;
         private bool upperLookActive;
         private int stanceSide = -1;
@@ -115,14 +115,16 @@ namespace FlyGame.Characters
         public BipedMotion Motion { get; private set; }
         public Rigidbody PelvisBody => body;
         public Vector3 PelvisPosition => body != null ? body.position : transform.position;
+        public Vector3 CenterOfMass => body != null ? body.worldCenterOfMass : transform.position;
+        public Vector3 TargetBalancePoint => body != null && groundFrame.Valid && !player.IsRagdoll
+            ? groundFrame.BalancePoint : PelvisPosition;
+        public Vector3 TargetBalanceDirection => (TargetBalancePoint - PelvisPosition).normalized;
         public Vector3 PelvisVelocity => body != null ? body.velocity : Vector3.zero;
         public Vector3 PelvisAcceleration { get; private set; }
         public Vector3 GravityAcceleration { get; private set; }
         public Vector3 Up { get; private set; } = Vector3.up;
         public Vector3 PelvisAngularVelocity => body != null ? body.angularVelocity : Vector3.zero;
         public Quaternion PelvisOrientation => body != null ? body.rotation : transform.rotation;
-        public Vector3 PelvisLeanOffset => pose != null ? pose.AppliedPelvisOffset : Vector3.zero;
-        public Quaternion UpperBodyLean => pose != null ? pose.AppliedLean : Quaternion.identity;
         public float ImpactAcceleration { get; private set; }
         public Vector3 GroundRelativeVelocity { get; private set; }
         public Vector3 TargetGroundVelocity { get; private set; }
@@ -228,12 +230,12 @@ namespace FlyGame.Characters
         public void SetInput(Vector3 worldMove, bool walk, bool fast, bool jump, bool strafe = false)
         {
             IsStrafing = strafe;
-            input = Vector3.ClampMagnitude(Vector3.ProjectOnPlane(worldMove, Up), 1f);
-            float deadZone = Mathf.Max(0f, settings.InputDeadZonePercent) * 0.01f;
-            if (input.sqrMagnitude <= deadZone * deadZone)
-                input = Vector3.zero;
-            else if (!IsStrafing)
-                TargetPelvisOrientation = Quaternion.LookRotation(input, Up);
+            Vector3 planarInput = Vector3.ProjectOnPlane(worldMove, Up);
+            float deadZone = Mathf.Clamp01(settings.InputDeadZonePercent * 0.01f);
+            float strength = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(deadZone, 1f, planarInput.magnitude));
+            input = planarInput.normalized * strength;
+            if (strength > 0f && !IsStrafing)
+                TargetPelvisOrientation = Quaternion.LookRotation(planarInput, Up);
             walking = walk;
             sprint = fast;
             if (jump && !jumpHeld)
@@ -267,6 +269,7 @@ namespace FlyGame.Characters
         {
             UnbindBody();
             stanceSide = -1;
+            groundFrame = default;
             currentBody = player.Body;
             if (currentBody == null)
                 return;
@@ -278,6 +281,7 @@ namespace FlyGame.Characters
             originalAngularSpeed = body.maxAngularVelocity;
             originalLinearDrag = body.drag;
             originalUseGravity = body.useGravity;
+            originalAutomaticCenterOfMass = body.automaticCenterOfMass;
             originalCenterOfMass = body.centerOfMass;
             currentBody.Impact += ReceiveImpact;
             previousVelocity = body.velocity;
@@ -296,7 +300,7 @@ namespace FlyGame.Characters
             body.interpolation = RigidbodyInterpolation.Interpolate;
             body.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
             body.maxAngularVelocity = Mathf.Max(1f, settings.MaximumYawSpeed * Mathf.Deg2Rad);
-            body.mass = Mathf.Max(0.1f, commandedMass);
+            body.mass = Mathf.Max(0.1f, pose.ConnectedMass);
             body.drag = 0f;
         }
 
@@ -311,7 +315,10 @@ namespace FlyGame.Characters
             body.maxAngularVelocity = originalAngularSpeed;
             body.drag = originalLinearDrag;
             body.useGravity = originalUseGravity;
-            body.centerOfMass = originalCenterOfMass;
+            if (originalAutomaticCenterOfMass)
+                body.ResetCenterOfMass();
+            else
+                body.centerOfMass = originalCenterOfMass;
         }
 
         private void UnbindBody()
@@ -335,7 +342,7 @@ namespace FlyGame.Characters
                     signature = signature * 31 + (player.IsConnected(limb) ? 1 : 0);
                 }
             }
-            if (signature == topology && commandedMass > 0f)
+            if (signature == topology && pose.ConnectedMass > 0f)
                 return;
             topology = signature;
             pose.Bind(player);
@@ -349,14 +356,6 @@ namespace FlyGame.Characters
                 supportCapacities = new float[slots];
                 supportShares = new float[slots];
             }
-            commandedMass = originalMass;
-            foreach (Limb limb in player.Limbs)
-            {
-                if (limb != currentBody && player.IsConnected(limb))
-                    commandedMass += limb.Body.mass;
-            }
-            if (!player.IsRagdoll)
-                body.mass = Mathf.Max(0.1f, commandedMass);
         }
 
         private void FixedUpdate()
@@ -404,6 +403,11 @@ namespace FlyGame.Characters
             }
 
             RefreshPose();
+            // 本步受力和落脚共享上一轮固定步姿态解算出的质心。
+            float mass = Mathf.Max(0.1f, pose.ConnectedMass);
+            if (body.mass != mass)
+                body.mass = mass;
+            body.centerOfMass = pose.LocalCenterOfMass;
             body.AddForce(GravityAcceleration, ForceMode.Acceleration);
             Vector3 velocity = body.velocity;
             PelvisAcceleration = Vector3.Lerp(PelvisAcceleration, (velocity - previousVelocity) / dt,
@@ -417,19 +421,25 @@ namespace FlyGame.Characters
             Vector3 relativeVelocity = velocity - lastSurfaceVelocity;
             GroundRelativeVelocity = Vector3.ProjectOnPlane(relativeVelocity, Up);
             float stabilitySpeedSquared = GroundSpeedTolerance * GroundSpeedTolerance;
-            bool wasIdle = TargetGroundVelocity == Vector3.zero && GroundRelativeVelocity.sqrMagnitude <= stabilitySpeedSquared;
             Vector3 desiredVelocity = Vector3.ProjectOnPlane(input, Up) * settings.RequestedSpeed(walking, sprint, available);
-            TargetGroundVelocity = desiredVelocity.sqrMagnitude > stabilitySpeedSquared ? desiredVelocity : Vector3.zero;
-            float quietVerticalSpeed = Mathf.Max(GroundSpeedTolerance,
-                Mathf.Sqrt(2f * GravityAcceleration.magnitude * ContactSkin));
-            quietStanding = TargetGroundVelocity == Vector3.zero && GroundRelativeVelocity.sqrMagnitude <= stabilitySpeedSquared
-                && Mathf.Abs(Vector3.Dot(relativeVelocity, Up)) <= quietVerticalSpeed;
+            float quietSpeed = Mathf.Max(0.001f, GroundSpeedTolerance);
+            TargetGroundVelocity = desiredVelocity * Mathf.SmoothStep(0f, 1f, desiredVelocity.magnitude / quietSpeed);
+            bool quietStanding = TargetGroundVelocity.sqrMagnitude <= stabilitySpeedSquared
+                && GroundRelativeVelocity.sqrMagnitude <= stabilitySpeedSquared;
             float driveAcceleration = Mathf.Max(0f, settings.DriveAcceleration);
             float response = settings.VelocityResponse > 0f ? settings.VelocityResponse : dt;
             Vector3 accelerationRequest = Vector3.ClampMagnitude((TargetGroundVelocity - GroundRelativeVelocity)
                 / response, driveAcceleration);
             TargetGroundAcceleration = Vector3.Lerp(TargetGroundAcceleration, accelerationRequest,
                 Blend(dt, settings.AccelerationFilter));
+            float movement = Mathf.Max(GroundRelativeVelocity.magnitude, TargetGroundVelocity.magnitude);
+            movement = Mathf.Max(movement, TargetGroundAcceleration.magnitude * response);
+            float contactSpeed = Mathf.Sqrt(2f * GravityAcceleration.magnitude * Mathf.Max(ContactSkin, ReachSlack));
+            float transitionSpeed = Mathf.Max(0.001f, Mathf.Max(GroundSpeedTolerance, contactSpeed));
+            stillness = (1f - Mathf.SmoothStep(0f, 1f, (movement - GroundSpeedTolerance) / transitionSpeed))
+                * (1f - JumpCharge);
+            if (IsJumping || jumpQueuedUntil >= Time.time)
+                stillness = 0f;
             FootLockSpeed = GroundRelativeVelocity.magnitude;
             if (SupportCount > 0)
             {
@@ -442,26 +452,14 @@ namespace FlyGame.Characters
                 FootLockSpeed = totalSpeed / SupportCount;
             }
 
-            bool alternatingSupport = available >= 2 && TargetGroundVelocity != Vector3.zero && !IsJumping;
-            initialStepPending = alternatingSupport && (initialStepPending || (wasIdle && SupportCount == available));
-            bool starting = initialStepPending && GroundRelativeVelocity.sqrMagnitude > stabilitySpeedSquared;
-            if (starting || SupportCount != available)
-                initialStepPending = false;
-            if (!alternatingSupport || starting)
-                stanceSide = -1;
-            if (!initialStepPending)
-                UpdateSupport(starting);
-            if (alternatingSupport && stanceSide < 0 && SupportCount == 1)
-                for (int side = 0; side < feet.Length; side++)
-                    if (feet[side].Planted)
-                        stanceSide = side;
             groundFrame = MeasureGroundFrame(dt);
             float normalForce = RequestSupport(dt, available);
-            if (ReleaseTrailingPair())
+            if (UpdateSupport(dt))
             {
                 groundFrame = MeasureGroundFrame(dt);
                 normalForce = RequestSupport(dt, available);
             }
+            UpdateStanceSide(dt);
             float remainingSupport = SupportTime();
             float pelvisLandingTime = PredictPelvisLandingTime(remainingSupport);
             int nextSide = NextFoot();
@@ -472,7 +470,7 @@ namespace FlyGame.Characters
                     && landedSide < 0)
                     landedSide = side;
             }
-            if (alternatingSupport && landedSide >= 0)
+            if (landedSide >= 0)
                 stanceSide = landedSide;
 
             if (SupportCount > 0)
@@ -567,58 +565,80 @@ namespace FlyGame.Characters
             return SupportCount == 0 ? Vector3.zero : total / SupportCount;
         }
 
-        private void UpdateSupport(bool starting)
+        private bool UpdateSupport(float dt)
         {
-            if (SupportCount < 2)
-                return;
+            if (SupportCount < 2 || SupportLevel == BipedSupportLevel.Recovery)
+                return false;
 
-            if (starting)
-            {
-                int front = -1;
-                float lead = float.NegativeInfinity;
-                for (int side = 0; side < feet.Length; side++)
-                {
-                    float distance = Vector3.Dot(feet[side].Sole - body.position, TargetGroundVelocity);
-                    if (feet[side].Planted && distance > lead)
-                    {
-                        front = side;
-                        lead = distance;
-                    }
-                }
-                if (front >= 0)
-                    Release(front);
-                return;
-            }
-
-            int farthest = -1;
-            float largestStrain = 0f;
+            int release = -1;
+            float leastMargin = float.PositiveInfinity;
+            float maxStrain = 0f;
+            bool allTrailing = true;
+            int trailingFoot = -1;
+            float trailingMargin = float.PositiveInfinity;
             for (int side = 0; side < feet.Length; side++)
             {
                 Foot foot = feet[side];
                 if (!foot.Planted)
                     continue;
-                float tolerance = quietStanding ? Mathf.Max(settings.PlacementTolerance, pose.FootContactLever(side))
-                    : settings.PlacementTolerance;
+                float tolerance = Mathf.Lerp(settings.PlacementTolerance,
+                    Mathf.Max(settings.PlacementTolerance, pose.FootContactLever(side)), stillness);
                 float vertical = Vector3.Dot(foot.Hip - foot.Sole, foot.Normal);
                 float travel = Mathf.Sqrt(Mathf.Max(0f, foot.Reach * foot.Reach - vertical * vertical));
                 float error = Vector3.ProjectOnPlane(FootGoal(side) - foot.Sole, foot.Normal).magnitude;
                 float strain = error - Mathf.Max(tolerance, travel);
-                if (strain > largestStrain)
+                Vector3 groundTravel = Vector3.ProjectOnPlane(foot.HipVelocity - foot.GroundVelocity, foot.Normal);
+                bool trailing = Vector3.Dot(foot.Hip - foot.Sole, groundTravel) > 0f;
+                allTrailing &= trailing;
+
+                float acceleration = settings.LegForce(side) / Mathf.Max(0.1f, foot.Mass);
+                float preparation = TimeToCover(error, 0f, acceleration);
+                float margin = ContactSupportTime(foot) - preparation * (1f - stillness);
+                if (strain > 0f && (release < 0 || margin < leastMargin || (margin == leastMargin && strain > maxStrain)))
                 {
-                    largestStrain = strain;
-                    farthest = side;
+                    release = side;
+                    leastMargin = margin;
+                    maxStrain = strain;
+                }
+                if (trailing && margin < trailingMargin)
+                {
+                    trailingFoot = side;
+                    trailingMargin = margin;
                 }
             }
 
-            if (farthest >= 0)
-                Release(farthest);
+            if (release < 0 && allTrailing && trailingMargin <= dt)
+                release = trailingFoot;
+            if (release < 0)
+                return false;
+
+            Release(release);
+            return true;
+        }
+
+        private void UpdateStanceSide(float dt)
+        {
+            if (SupportCount == 0 || (stanceSide >= 0 && feet[stanceSide].Planted))
+                return;
+
+            float bestCapacity = -1f;
+            for (int side = 0; side < feet.Length; side++)
+            {
+                Foot foot = feet[side];
+                if (!foot.Planted)
+                    continue;
+                float capacity = LegNormalCapacity(side, foot.Normal) * SupportShare(side, dt);
+                if (capacity > bestCapacity)
+                {
+                    bestCapacity = capacity;
+                    stanceSide = side;
+                }
+            }
         }
 
         private int NextFoot()
         {
-            if (feet.Length == 2)
-                return stanceSide < 0 ? 0 : 1 - stanceSide;
-            int best = 0;
+            int best = -1;
             float closest = float.PositiveInfinity;
             for (int side = 0; side < feet.Length; side++)
             {
@@ -632,39 +652,55 @@ namespace FlyGame.Characters
                     best = side;
                 }
             }
-            return best;
+            if (best >= 0)
+                return best;
+            return stanceSide >= 0 ? stanceSide : 0;
         }
 
-        private Vector3 AccelerationSupportSlope()
-        {
-            Vector3 slope = TargetGroundAcceleration * (settings.AccelerationSupportScale / Mathf.Max(1f, GravityAcceleration.magnitude));
-            return Vector3.ClampMagnitude(slope, MaximumSupportSlope);
-        }
-
-        private Vector3 FootGoal(int side)
+        private Vector3 FootGoal(int side, Vector3 predictedTravel = default)
         {
             Foot foot = feet[side];
             Vector3 nominal = pose.NominalFootPosition(side) + foot.HipDisplacement;
-            if (quietStanding)
-            {
-                Vector3 lateral = Vector3.Cross(Up, fore).normalized;
-                float hipWidth = Vector3.Dot(foot.Hip - body.position, lateral);
-                float soleWidth = Vector3.Dot(nominal - body.position, lateral);
-                float clearance = 0.5f * pose.FootContactLever(side);
-                float targetWidth = Mathf.Sign(hipWidth) * Mathf.Max(Mathf.Abs(soleWidth), Mathf.Abs(hipWidth) + clearance);
-                return nominal + lateral * (targetWidth - soleWidth);
-            }
+            Vector3 lateral = Vector3.Cross(Up, fore).normalized;
+            float hipWidth = Vector3.Dot(foot.Hip - body.position, lateral);
+            float soleWidth = Vector3.Dot(nominal - body.position, lateral);
+            float clearance = 0.5f * pose.FootContactLever(side);
+            float targetWidth = Mathf.Sign(hipWidth) * Mathf.Max(Mathf.Abs(soleWidth), Mathf.Abs(hipWidth) + clearance);
+            Vector3 balance = Vector3.ProjectOnPlane(TargetBalancePoint - body.position, Up);
+            Vector3 standingGoal = nominal + balance + lateral * (targetWidth - soleWidth);
             float reach = foot.Reach * settings.StanceReachRatio;
             if (reach <= 0f)
-                return nominal;
+                return Vector3.Lerp(nominal + balance, standingGoal, stillness);
 
             float response = 0.5f * Mathf.Sqrt(foot.Reach / Mathf.Max(1f, GravityAcceleration.magnitude));
             Vector3 lead = GroundRelativeVelocity * response;
             lead /= Mathf.Sqrt(1f + lead.sqrMagnitude / (reach * reach));
-            Vector3 balance = -AccelerationSupportSlope() * pose.StandingBodyClearance;
-            Vector3 direction = (GroundRelativeVelocity + TargetGroundAcceleration * response).normalized;
-            balance -= direction * Mathf.Min(0f, Vector3.Dot(balance, direction));
-            return nominal + Vector3.ClampMagnitude(lead + balance, reach);
+            Vector3 leadDirection = lead.normalized;
+            lead -= leadDirection * Mathf.Clamp(Vector3.Dot(leadDirection, predictedTravel), 0f, lead.magnitude);
+            Vector3 travel = (GroundRelativeVelocity + TargetGroundAcceleration * response).normalized;
+            if (groundFrame.Valid)
+            {
+                // 行进前摆沿用可达行程。对前摆作让步的只有加速度投影，姿态造成的质心偏移仍保留。
+                Vector3 projectedDrive = Vector3.ProjectOnPlane(TargetBalancePoint - CenterOfMass, Up);
+                balance -= travel * Mathf.Min(0f, Vector3.Dot(projectedDrive, travel));
+            }
+            return Vector3.Lerp(nominal + Vector3.ClampMagnitude(lead + balance, reach), standingGoal, stillness);
+        }
+
+        private Vector3 ProjectBalancePoint(Vector3 point, Vector3 normal)
+        {
+            float gravity = GravityAcceleration.magnitude;
+            Vector3 slope = Vector3.ClampMagnitude(-TargetGroundAcceleration
+                * (settings.AccelerationSupportScale / Mathf.Max(1f, gravity)), MaximumSupportSlope);
+            Vector3 down = slope - Up;
+            float approach = -Vector3.Dot(down, normal);
+            if (approach < Vector3.Dot(Up, normal) * 0.5f)
+            {
+                down = -Up;
+                approach = Vector3.Dot(Up, normal);
+            }
+            Vector3 center = CenterOfMass;
+            return center + down * (Vector3.Dot(center - point, normal) / Mathf.Max(0.001f, approach));
         }
 
         private GroundFrame MeasureGroundFrame(float dt)
@@ -702,10 +738,10 @@ namespace FlyGame.Characters
             float linearSpeedDepth = GroundRelativeVelocity.magnitude * depthPerSpeed;
             float extraDepth = Mathf.Max(0f, linearSpeedDepth - runDepth);
             float depthRoom = speedDepthLimit - runDepth;
-            float motionDepth = quietStanding ? 0f : Mathf.Min(linearSpeedDepth, runDepth)
+            float motionDepth = Mathf.Min(linearSpeedDepth, runDepth)
                 + depthRoom * extraDepth / Mathf.Max(0.001f, depthRoom + extraDepth);
-            if (!quietStanding)
-                motionDepth += TargetGroundAcceleration.magnitude * Mathf.Max(0f, settings.AccelerationCrouchPerAcceleration);
+            motionDepth += TargetGroundAcceleration.magnitude * Mathf.Max(0f, settings.AccelerationCrouchPerAcceleration);
+            motionDepth *= 1f - stillness;
             float fold = 0f;
             float fullFold = 0f;
             for (int side = 0; side < feet.Length; side++)
@@ -728,11 +764,15 @@ namespace FlyGame.Characters
             float speed = Vector3.ProjectOnPlane(body.velocity - surfaceVelocity, normal).magnitude;
             float reserve = Mathf.Max(ContactSkin, Mathf.Min(fold * upAlignment,
                 gravity / Mathf.Max(settings.HeightGain, 1f) * speed / Mathf.Max(0.01f, speed + characteristicSpeed)));
-            reserve = Mathf.Max(reserve, gravity * dt * dt);
-            float lowestClearance = (standing - Mathf.Max(fold, jumpDepth)) * upAlignment;
+            float standingReserve = Mathf.Max(ReachSlack * upAlignment, gravity * dt * dt);
+            reserve = Mathf.Lerp(Mathf.Max(reserve, gravity * dt * dt), standingReserve, stillness);
+            float movingLimit = (standing - Mathf.Max(fold, jumpDepth)) * upAlignment;
+            float standingLimit = targetClearance - Mathf.Max(2f * standingReserve, settings.PlacementTolerance * upAlignment);
+            float lowestClearance = Mathf.Lerp(movingLimit, standingLimit, stillness);
             return new GroundFrame
             {
                 Valid = true, Point = point, Normal = normal, Velocity = surfaceVelocity,
+                BalancePoint = ProjectBalancePoint(point, normal),
                 TargetClearance = targetClearance, Error = error, LandingReserve = reserve,
                 RecoveryDepth = Mathf.Max(reserve, targetClearance - reserve - lowestClearance)
             };
@@ -759,36 +799,6 @@ namespace FlyGame.Characters
             float along = Vector3.Dot(velocity, offset);
             float room = Mathf.Max(0f, foot.Reach * foot.Reach - offset.sqrMagnitude);
             return (Mathf.Sqrt(along * along + speedSquared * room) - along) / speedSquared;
-        }
-
-        private bool ReleaseTrailingPair()
-        {
-            if (SupportCount < 2 || SupportLevel == BipedSupportLevel.Recovery
-                || GroundRelativeVelocity.sqrMagnitude <= GroundSpeedTolerance * GroundSpeedTolerance)
-                return false;
-
-            int firstToRelease = -1;
-            float earliest = float.PositiveInfinity;
-            for (int side = 0; side < feet.Length; side++)
-            {
-                Foot foot = feet[side];
-                if (!foot.Planted)
-                    continue;
-                Vector3 travel = Vector3.ProjectOnPlane(foot.HipVelocity - foot.GroundVelocity, foot.Normal);
-                if (Vector3.Dot(foot.Sole - foot.Hip, travel) >= 0f)
-                    return false;
-                float remaining = ContactSupportTime(foot);
-                if (remaining < earliest)
-                {
-                    earliest = remaining;
-                    firstToRelease = side;
-                }
-            }
-
-            if (firstToRelease < 0)
-                return false;
-            Release(firstToRelease);
-            return true;
         }
 
         private float LandingNeed(int side, float time, float supportTime, out bool descending)
@@ -862,7 +872,7 @@ namespace FlyGame.Characters
             float maxAcceleration = settings.LegForce(side) / Mathf.Max(0.1f, foot.Mass);
             float rate = Mathf.Sqrt(maxAcceleration / Mathf.Max(settings.PlacementTolerance, foot.Reach));
             Vector3 preferred = FootGoal(side);
-            Vector3 remaining = preferred - foot.Sole;
+            Vector3 remaining = Vector3.ProjectOnPlane(preferred - foot.Sole, planeNormal);
             Vector3 footVelocity = foot.Planted ? foot.GroundVelocity + foot.RollVelocity : foot.SwingVelocity;
             Vector3 relativeFootVelocity = footVelocity - groundFrame.Velocity;
             float closingSpeed = Vector3.Dot(relativeFootVelocity, remaining.normalized);
@@ -874,15 +884,13 @@ namespace FlyGame.Characters
             float need = LandingNeed(side, preparation, remainingSupport, out _);
             float currentNeed = LandingNeed(side, dt, remainingSupport, out bool descending);
             float reserve = Mathf.Max(0.001f, groundFrame.LandingReserve);
-            float pelvisNormalSpeed = Vector3.Dot(body.velocity - groundFrame.Velocity, planeNormal);
-            bool settling = TargetGroundVelocity.sqrMagnitude <= GroundSpeedTolerance * GroundSpeedTolerance
-                && GroundRelativeVelocity.sqrMagnitude <= GroundSpeedTolerance * GroundSpeedTolerance
-                && Mathf.Abs(pelvisNormalSpeed) <= GroundSpeedTolerance
-                && Mathf.Abs(groundFrame.Error) <= reserve;
+            float landingBand = Mathf.Max(reserve, groundFrame.LandingReserve + groundFrame.RecoveryDepth);
+            float settling = groundFrame.Valid ? stillness * (1f - Mathf.SmoothStep(0f, 1f,
+                Mathf.Abs(groundFrame.Error) / landingBand)) : 0f;
             float urgency = LandingUrgency(need, reserve, out _);
             float catchUrgency = LandingUrgency(currentNeed, reserve, out float recoveryUrgency);
-            if (settling)
-                urgency = catchUrgency = 1f;
+            urgency = Mathf.Lerp(urgency, 1f, settling);
+            catchUrgency = Mathf.Lerp(catchUrgency, 1f, settling);
             float landingTime = swingTime;
             float approach = -Vector3.Dot(relativeFootVelocity, planeNormal);
             if (groundFrame.Valid)
@@ -891,9 +899,10 @@ namespace FlyGame.Characters
                 if (approach * swingTime > clearance)
                     landingTime = Mathf.Max(dt, clearance / approach);
             }
-            // 用摆腿的力学响应衰减较远的预报，临近接地时连续恢复完整跟踪。
-            float previewTime = Mathf.Max(dt, landingTime / (1f + rate * landingTime));
-            float trackingWeight = previewTime / landingTime;
+            // 以本次摆动剩下的行程和盆骨回落共同估计接触时间。
+            float horizon = Mathf.Min(swingResponse, Mathf.Max(landingTime, Mathf.Min(pelvisLandingTime, preparation)));
+            float previewTime = Mathf.Max(dt, horizon / (1f + rate * horizon));
+            float trackingWeight = previewTime / horizon;
             Vector3 measured = Vector3.ClampMagnitude(Vector3.ProjectOnPlane(PelvisAcceleration, planeNormal),
                 Mathf.Max(0f, settings.DriveAcceleration));
             Vector3 wanted = Vector3.ProjectOnPlane(TargetGroundAcceleration, planeNormal);
@@ -903,7 +912,8 @@ namespace FlyGame.Characters
             float normalSpeed = Vector3.Dot(relativeHipVelocity, planeNormal);
             float normalDisplacement = PredictNormalDisplacement(normalSpeed, previewTime, remainingSupport, out _);
             Vector3 predictedHip = foot.Hip + shift + planeNormal * normalDisplacement;
-            preferred += shift;
+            // 扣掉已由摆脚实际跟踪的前伸，可达边界以预计触地的髋位计算。
+            preferred = FootGoal(side, shift * trackingWeight) + shift;
 
             float reach = Mathf.Max(settings.PlacementTolerance, foot.Reach - ReachSlack);
             if (groundFrame.Valid)
@@ -912,15 +922,42 @@ namespace FlyGame.Characters
                 float hipAtPrediction = hipAtTarget - groundFrame.Error + normalDisplacement;
                 float hipClearance = Mathf.Max(0f, Mathf.Lerp(hipAtTarget, hipAtPrediction, recoveryUrgency));
                 float strideReach = Mathf.Sqrt(Mathf.Max(0f, reach * reach - hipClearance * hipClearance));
-                Vector3 stride = Vector3.ProjectOnPlane(preferred - foot.Hip, planeNormal);
+                Vector3 stride = Vector3.ProjectOnPlane(preferred - predictedHip, planeNormal);
                 preferred += Vector3.ClampMagnitude(stride, strideReach) - stride;
             }
+            bool transferAvailable = true;
+            if (!foot.Planted)
+                for (int other = 0; other < feet.Length; other++)
+                    if (other != side && SupportShare(other, dt) >= 1f)
+                        transferAvailable = false;
+            bool CanLandOn(Vector3 point, Vector3 normal, Vector3 surfaceVelocity, out bool canApproach)
+            {
+                Vector3 travelOnContact = Vector3.ProjectOnPlane(hipVelocity - surfaceVelocity, normal);
+                bool returningForward = Vector3.Dot(point - foot.Hip, travelOnContact) > 0f
+                    && Vector3.Dot(foot.SwingVelocity - hipVelocity, travelOnContact) > 0f;
+                canApproach = nextFoot || returningForward;
+                bool wantsContact = descending && currentNeed >= reserve;
+                return SupportLevel == BipedSupportLevel.Recovery
+                    || (!landedThisStep && (settling > 0f || (canApproach && transferAvailable && wantsContact)));
+            }
+
             foot.HasCandidate = ground.TryFindLanding(transform, settings, predictedHip, reach, preferred,
                 out BipedGround.Contact goalContact, out foot.Candidate, out Vector3 normal);
             Vector3 target = foot.HasCandidate ? foot.Candidate : preferred;
+            Vector3 gaitTarget = target;
             Vector3 surfaceVelocity = groundFrame.Velocity;
+            float arrivalBlend = 0f;
             if (foot.HasCandidate)
+            {
                 goalContact.Sample(out _, out _, out surfaceVelocity);
+                if (!foot.Planted)
+                {
+                    bool needsGroundNow = CanLandOn(foot.Sole, normal, surfaceVelocity, out bool canApproach);
+                    float approachUrgency = canApproach && !landedThisStep ? Mathf.Max(urgency, catchUrgency) : recoveryUrgency;
+                    arrivalBlend = FollowLandingApproach(foot, dt, approachUrgency * (1f - stillness), needsGroundNow,
+                        reach, ref goalContact, ref target, ref normal, ref surfaceVelocity);
+                }
+            }
             RecordDebugFootGoal(side, preferred);
             RecordDebugLanding(side, predictedHip, preferred, urgency,
                 groundFrame.Valid ? TargetPelvisHeight + Vector3.Dot(shift, Up) - reserve / Mathf.Max(0.001f, Vector3.Dot(Up, planeNormal)) : float.NaN);
@@ -928,7 +965,7 @@ namespace FlyGame.Characters
                 return false;
             foot.Normal = normal;
 
-            Vector3 offset = target - foot.Hip;
+            Vector3 offset = gaitTarget - foot.Hip;
             Vector3 landingDirection = Vector3.ProjectOnPlane(offset, normal).normalized;
             float behind = Mathf.Max(0f, Vector3.Dot(foot.Hip - foot.Sole, landingDirection));
             float fold = Mathf.Min(pose.CrouchDepth(side), behind) * (1f - urgency);
@@ -943,22 +980,29 @@ namespace FlyGame.Characters
             {
                 Vector3 predictedTravel = Vector3.ProjectOnPlane(travel + acceleration * previewTime, normal);
                 Vector3 soleTravel = Vector3.ProjectOnPlane(foot.SwingVelocity - surfaceVelocity, normal);
-                anchorVelocity = surfaceVelocity + Vector3.Lerp(soleTravel, predictedTravel, trackingWeight);
+                float follow = Mathf.Lerp(trackingWeight, 1f, catchUrgency);
+                Vector3 tangentialFeed = Vector3.Lerp(soleTravel, predictedTravel, follow);
+                Vector3 feedDirection = tangentialFeed.normalized;
+                float room = Vector3.Dot(gaitTarget - foot.Sole, feedDirection);
+                float excessSpeed = Mathf.Max(0f, tangentialFeed.magnitude - Mathf.Max(0f, room) / landingTime);
+                float braking = arrivalBlend * catchUrgency * (rate * dt / (1f + rate * dt));
+                anchorVelocity = surfaceVelocity + tangentialFeed - feedDirection * (excessSpeed * braking);
                 if (nextFoot)
                 {
-                    Vector3 remainingToContact = target - foot.Sole;
+                    Vector3 remainingToContact = gaitTarget - foot.Sole;
                     Vector3 tangentialGap = Vector3.ProjectOnPlane(remainingToContact, normal);
                     float closingOnContact = Vector3.Dot(soleTravel - predictedTravel, tangentialGap.normalized);
                     float contactTime = TimeToCover(tangentialGap.magnitude, closingOnContact, maxAcceleration);
                     float soleClearance = Mathf.Max(0f, -Vector3.Dot(remainingToContact, normal) - ContactSkin);
                     anchorVelocity -= normal * (urgency * soleClearance / Mathf.Max(landingTime, contactTime));
-                    if (soleClearance > 0f && !settling && recoveryUrgency < 1f)
+                    if (soleClearance > 0f && recoveryUrgency < 1f)
                     {
                         float soleNormalSpeed = Vector3.Dot(foot.SwingVelocity - surfaceVelocity, normal);
                         float gravity = Mathf.Max(0.01f, -Vector3.Dot(GravityAcceleration, normal));
                         float descentTime = TimeToCover(soleClearance, -soleNormalSpeed, gravity);
                         float arrivalTime = Mathf.Max(pelvisLandingTime, descentTime);
-                        approachWeight = Mathf.SmoothStep(0f, 1f, (arrivalTime - contactTime) / dt) * (1f - recoveryUrgency);
+                        approachWeight = Mathf.SmoothStep(0f, 1f, (arrivalTime - contactTime) / swingResponse)
+                            * (1f - recoveryUrgency) * (1f - settling);
                         Vector3 releasedOffset = body.rotation * foot.LiftOffOffset;
                         Vector3 approachSpan = Vector3.ClampMagnitude(Vector3.ProjectOnPlane(offset - releasedOffset, normal), reach);
                         float hipClearance = Mathf.Max(0.001f, -Vector3.Dot(offset, normal));
@@ -1005,11 +1049,20 @@ namespace FlyGame.Characters
             float hipPull = Mathf.Max(0f, Vector3.Dot(spring, direction)) * trailing * inertia / (1f + inertia);
             spring += (towardHip.normalized - direction) * hipPull;
             foot.SwingVelocity += (Vector3.ClampMagnitude(spring, maxAcceleration) + GravityAcceleration) * dt;
+            Vector3 startSole = foot.Sole;
             foot.Sole += foot.SwingVelocity * dt;
 
             Vector3 leg = foot.Sole - foot.Hip;
             if (leg.sqrMagnitude > foot.Reach * foot.Reach)
             {
+                if (TryFindGroundBeforeLegLimit(side, foot, startSole, dt, out BipedGround.Contact firstGround,
+                        out Vector3 firstPoint, out Vector3 firstNormal, out Vector3 firstVelocity)
+                    && CanLandOn(firstPoint, firstNormal, firstVelocity, out _))
+                {
+                    PlantFoot(foot, firstGround, firstPoint, firstNormal, firstVelocity);
+                    return true;
+                }
+
                 Vector3 axis = leg.normalized;
                 foot.Sole = foot.Hip + axis * foot.Reach;
                 foot.SwingVelocity -= axis * Mathf.Max(0f, Vector3.Dot(foot.SwingVelocity - hipVelocity, axis));
@@ -1019,6 +1072,21 @@ namespace FlyGame.Characters
                 out Vector3 point, out normal, preferTarget: true, sampleTargetPoint: true))
                 return false;
 
+            // 同一地形上，鞋底先检查摆动过程中算出的触点，再采用实际到达的表面。
+            if (goalContact.Collider == contact.Collider)
+            {
+                Vector3 toCandidate = foot.Sole - target;
+                if (Vector3.Dot(toCandidate, normal) <= ContactSkin
+                    && Vector3.ProjectOnPlane(toCandidate, normal).sqrMagnitude
+                        <= settings.PlacementTolerance * settings.PlacementTolerance
+                    && pose.IsFootReachable(side, target, FootRotation(normal), settings.PlacementTolerance))
+                {
+                    goalContact.Sample(out Vector3 projectedPoint, out Vector3 projectedNormal, out _);
+                    point -= projectedNormal * Vector3.Dot(point - projectedPoint, projectedNormal);
+                    normal = projectedNormal;
+                    contact = new BipedGround.Contact(goalContact.Collider, point, normal);
+                }
+            }
             contact.Sample(out _, out _, out surfaceVelocity);
             Vector3 separation = foot.Sole - point;
             float tolerance = settings.PlacementTolerance;
@@ -1029,16 +1097,7 @@ namespace FlyGame.Characters
                 || !pose.IsFootReachable(side, point, FootRotation(normal), tolerance))
                 return false;
 
-            bool recovering = SupportLevel == BipedSupportLevel.Recovery;
-            Vector3 travelOnContact = Vector3.ProjectOnPlane(hipVelocity - surfaceVelocity, normal);
-            bool returningForward = Vector3.Dot(point - foot.Hip, travelOnContact) > 0f
-                && Vector3.Dot(foot.SwingVelocity - hipVelocity, travelOnContact) > 0f;
-            bool canTransfer = nextFoot || returningForward;
-            for (int other = 0; other < feet.Length; other++)
-                if (other != side && SupportShare(other, dt) >= 1f)
-                    canTransfer = false;
-            bool wantsContact = descending && currentNeed >= reserve;
-            bool canLand = recovering || (!landedThisStep && (settling || (canTransfer && wantsContact)));
+            bool canLand = CanLandOn(point, normal, surfaceVelocity, out _);
             if (!canLand || soleSpeed > 0f)
             {
                 foot.Sole -= normal * Mathf.Min(0f, gap);
@@ -1046,6 +1105,59 @@ namespace FlyGame.Characters
                 return false;
             }
 
+            PlantFoot(foot, contact, point, normal, surfaceVelocity);
+            return true;
+        }
+
+        private bool TryFindGroundBeforeLegLimit(int side, Foot foot, Vector3 start, float dt,
+            out BipedGround.Contact contact, out Vector3 point, out Vector3 normal, out Vector3 surfaceVelocity)
+        {
+            contact = default;
+            point = normal = surfaceVelocity = Vector3.zero;
+            float reachSquared = foot.Reach * foot.Reach;
+            if ((start - foot.Hip).sqrMagnitude > reachSquared
+                || !ground.TryFind(transform, settings, foot.Hip, foot.Sole, out BipedGround.Contact surface,
+                    out Vector3 planePoint, out Vector3 planeNormal, preferTarget: true, sampleTargetPoint: true))
+                return false;
+
+            surface.Sample(out _, out _, out Vector3 planeVelocity);
+            if (!GroundCrossing(start, foot.SwingVelocity - planeVelocity, planePoint, planeNormal, dt, out float crossing))
+                return false;
+
+            // 只有鞋底越过地面接触层时仍在腿长球内，地面事件才早于伸长事件。
+            Vector3 predictedSole = start + (foot.SwingVelocity - planeVelocity) * crossing;
+            if (!ground.TryFind(transform, settings, foot.Hip, predictedSole, out contact,
+                    out point, out normal, preferTarget: true, sampleTargetPoint: true)
+                || contact.Collider != surface.Collider)
+                return false;
+
+            contact.Sample(out _, out _, out surfaceVelocity);
+            Vector3 relativeVelocity = foot.SwingVelocity - surfaceVelocity;
+            if (!GroundCrossing(start, relativeVelocity, point, normal, dt, out crossing))
+                return false;
+
+            Vector3 atCrossing = start + foot.SwingVelocity * crossing;
+            Vector3 surfaceSeparation = start + relativeVelocity * crossing - point;
+            float tolerance = settings.PlacementTolerance;
+            return (atCrossing - foot.Hip).sqrMagnitude <= reachSquared
+                && Vector3.ProjectOnPlane(surfaceSeparation, normal).sqrMagnitude <= tolerance * tolerance
+                && pose.IsFootReachable(side, point, FootRotation(normal), tolerance);
+        }
+
+        private bool GroundCrossing(Vector3 start, Vector3 relativeVelocity, Vector3 point, Vector3 normal,
+            float dt, out float time)
+        {
+            time = 0f;
+            float closing = -Vector3.Dot(relativeVelocity, normal);
+            if (closing <= 0f)
+                return false;
+
+            time = Mathf.Max(0f, Vector3.Dot(start - point, normal) - ContactSkin) / closing;
+            return time <= dt;
+        }
+
+        private void PlantFoot(Foot foot, BipedGround.Contact contact, Vector3 point, Vector3 normal, Vector3 surfaceVelocity)
+        {
             Quaternion flat = FootRotation(normal, foot.RenderRotation * Vector3.forward);
             foot.Ground = contact;
             foot.Normal = normal;
@@ -1058,7 +1170,35 @@ namespace FlyGame.Characters
             foot.RollOffset = Vector3.zero;
             foot.RollVelocity = Vector3.zero;
             foot.Planted = true;
-            return true;
+        }
+
+        private float FollowLandingApproach(Foot foot, float dt, float urgency, bool needsGroundNow, float reach,
+            ref BipedGround.Contact contact, ref Vector3 point, ref Vector3 normal, ref Vector3 surfaceVelocity)
+        {
+            Vector3 motion = foot.SwingVelocity - surfaceVelocity;
+            float descent = -Vector3.Dot(motion, normal);
+            float gravity = Mathf.Max(0f, -Vector3.Dot(GravityAcceleration, normal));
+            float clearance = Mathf.Max(0f, Vector3.Dot(foot.Sole - point, normal) - ContactSkin);
+            float timeToSurface = gravity >= 0.01f ? TimeToCover(clearance, descent, gravity)
+                : descent > 0f ? clearance / descent : float.PositiveInfinity;
+            float blend = urgency * (1f - Mathf.SmoothStep(0f, 1f, (timeToSurface - dt) / (2f * dt)));
+            if (blend <= 0f)
+                return 0f;
+
+            // 仿真在固定步末检测鞋底，用相同时间窗估计下降段能走过的切向距离。
+            float sweepTime = needsGroundNow ? dt : Mathf.Max(2f * dt, timeToSurface);
+            Vector3 soleAtContact = foot.Sole + motion * sweepTime;
+            Vector3 hipAtContact = foot.Hip + (foot.HipVelocity - surfaceVelocity) * sweepTime;
+            Vector3 projectedGoal = Vector3.Lerp(point, soleAtContact, blend);
+            if (!ground.TryFindLanding(transform, settings, hipAtContact, reach, projectedGoal,
+                out BipedGround.Contact projected, out Vector3 projectedPoint, out Vector3 projectedNormal))
+                return 0f;
+
+            contact = projected;
+            foot.Candidate = point = projectedPoint;
+            normal = projectedNormal;
+            projected.Sample(out _, out _, out surfaceVelocity);
+            return blend * dt / sweepTime;
         }
 
         private static float TimeToCover(float distance, float speed, float acceleration)
@@ -1077,22 +1217,46 @@ namespace FlyGame.Characters
             float response = Mathf.Max(dt, 1f / Mathf.Max(0.01f, settings.NormalDamping));
             float error = groundFrame.Error;
 
-            // Reserve the rise already carried by the pelvis before applying more upward acceleration.
+            float strongestLeg = 0f;
+            float stationaryCapacity = 0f;
+            float contactSpan = 0f;
+            for (int side = 0; side < feet.Length; side++)
+            {
+                Foot foot = feet[side];
+                if (!foot.Available)
+                    continue;
+
+                float capacity = LegNormalCapacity(side, normal) * (foot.Planted ? SupportShare(side, dt) : 1f);
+                strongestLeg = Mathf.Max(strongestLeg, capacity);
+                stationaryCapacity += capacity;
+
+                float hipHeight = Mathf.Max(0f, groundFrame.TargetClearance - groundFrame.LandingReserve
+                    + Vector3.Dot(foot.Hip - body.position, normal));
+                float halfSpan = Mathf.Sqrt(Mathf.Max(0f, foot.Reach * foot.Reach - hipHeight * hipHeight));
+                contactSpan = Mathf.Max(contactSpan, 2f * halfSpan);
+            }
+
+            // 可用支撑行程若不足以接住一次自由回落，逐渐把允许的回升高度收敛至正常触地带。
+            float fallTime = Mathf.Sqrt(2f * groundFrame.LandingReserve / Mathf.Max(0.01f, gravity));
+            float travelSpeed = Vector3.ProjectOnPlane(relative, normal).magnitude;
+            float contactDuration = contactSpan / Mathf.Max(0.001f, travelSpeed);
+            float recoveryShortage = Mathf.SmoothStep(0f, 1f,
+                (fallTime - contactDuration) / Mathf.Max(dt, fallTime - response));
+            float heightToBand = error - groundFrame.LandingReserve * recoveryShortage;
             float gravityStep = gravity * dt;
-            float safeRiseSpeed = Mathf.Sqrt(gravityStep * gravityStep + 2f * gravity * Mathf.Max(0f, error)) - gravityStep;
+            float safeRiseSpeed = Mathf.Sqrt(gravityStep * gravityStep + 2f * gravity * Mathf.Max(0f, heightToBand)) - gravityStep;
             float desiredNormalSpeed = Mathf.Min(error * rate, safeRiseSpeed);
             float correction = (desiredNormalSpeed - normalSpeed) / (response + dt);
             correction = Mathf.Min(correction, (safeRiseSpeed - normalSpeed) / dt);
             float loadAcceleration = error <= 0f && normalSpeed > 0f ? 0f : Mathf.Max(0f, gravity + correction);
 
-            float strongestLeg = 0f;
-            for (int side = 0; side < feet.Length; side++)
-            {
-                Foot foot = feet[side];
-                if (foot.Available)
-                    strongestLeg = Mathf.Max(strongestLeg, LegNormalCapacity(side, normal) *
-                        (foot.Planted ? SupportShare(side, dt) : 1f));
-            }
+            // 站立承重以抵消重力为中心，按腿能施加的力和站立腿长限制高度响应。
+            float length = Mathf.Max(0.001f, pose.StandingBodyClearance);
+            float standingRate = Mathf.Min(rate, Mathf.Sqrt(stationaryCapacity / (body.mass * length)));
+            float standingStep = 1f + standingRate * dt;
+            float standingCorrection = standingRate * (standingRate * error - 2f * normalSpeed)
+                / (standingStep * standingStep);
+            loadAcceleration = Mathf.Lerp(loadAcceleration, Mathf.Max(0f, gravity + standingCorrection), stillness);
 
             float remainingDrop = Mathf.Max(ContactSkin, groundFrame.LandingReserve + groundFrame.RecoveryDepth - error);
             bool requiresRecovery = groundFrame.Valid && normalSpeed < 0f
@@ -1130,19 +1294,9 @@ namespace FlyGame.Characters
             Foot foot = feet[side];
             if (!foot.Planted)
                 return 0f;
-            Vector3 leg = foot.Hip - foot.Sole;
-            Vector3 relativeVelocity = foot.HipVelocity - foot.GroundVelocity;
-            float length = leg.magnitude;
-            float opening = Vector3.Dot(leg / Mathf.Max(0.001f, length), relativeVelocity);
-            if (opening <= 0f || Vector3.Dot(leg, Vector3.ProjectOnPlane(relativeVelocity, foot.Normal)) <= 0f)
-                return 1f;
 
-            // The trailing leg unloads over the distance needed to brake its extension.
-            float acceleration = LegNormalCapacity(side, foot.Normal) / body.mass;
-            if (acceleration <= 0f)
-                return 0f;
-            float releaseDistance = opening * dt + opening * opening / (2f * acceleration);
-            return Mathf.SmoothStep(0f, 1f, (foot.Reach - length) / releaseDistance);
+            // 定点脚在腿长允许的这段物理步内承重，由几何余量决定该步的平均承重比例。
+            return Mathf.Clamp01(ContactSupportTime(foot) / dt);
         }
 
         private void ApplySupport(float request, float dt)
@@ -1157,14 +1311,14 @@ namespace FlyGame.Characters
                 if (capacity > supportCapacities[strongest])
                     strongest = side;
             }
-            bool distributes = quietStanding || SupportLevel == BipedSupportLevel.Recovery;
-            float fraction = distributes && totalCapacity > 0f ? Mathf.Min(1f, request / totalCapacity) : 0f;
+            float distribution = SupportLevel == BipedSupportLevel.Recovery ? 1f : stillness;
+            float fraction = totalCapacity > 0f ? Mathf.Min(1f, request / totalCapacity) : 0f;
             int primary = stanceSide >= 0 && supportCapacities[stanceSide] > 0f ? stanceSide : strongest;
             Vector3 force = Vector3.zero;
             for (int side = 0; side < feet.Length; side++)
             {
-                float load = distributes ? supportCapacities[side] * fraction : side == primary
-                    ? Mathf.Min(request * supportShares[side], supportCapacities[side]) : 0f;
+                float singleLoad = side == primary ? Mathf.Min(request * supportShares[side], supportCapacities[side]) : 0f;
+                float load = Mathf.Lerp(singleLoad, supportCapacities[side] * fraction, distribution);
                 force += FootSupportForce(side, load);
             }
             body.AddForceAtPosition(force, body.position, ForceMode.Force);
@@ -1272,10 +1426,9 @@ namespace FlyGame.Characters
             UpdateHands(dt, out Vector3? leftHand, out Vector3? rightHand);
             pose.SetUpperBodyTargets(Up, PelvisAcceleration, upperLookDirection, upperLookActive, leftHand, rightHand,
                 GravityAcceleration.magnitude);
-            pose.Pose(Vector3.zero, Quaternion.identity, leftSole, left, rightSole, right,
+            pose.Pose(leftSole, left, rightSole, right,
                 FootRelativeVelocity(feet[0]), FootRelativeVelocity(feet[1]), feet[0].SupportForce, feet[1].SupportForce,
                 feet[0].Planted, feet[1].Planted, feet[0].Ground.Collider, feet[1].Ground.Collider, GroundRelativeVelocity);
-            body.centerOfMass = originalCenterOfMass + Quaternion.Inverse(body.rotation) * pose.UpperCenterOfMassOffset;
         }
 
         private Vector3 FootRelativeVelocity(Foot foot)
@@ -1372,7 +1525,7 @@ namespace FlyGame.Characters
             pose.SeedRagdoll();
             ReleaseAll();
             ReleaseHandContacts();
-            pose.ResetBodyPresentation();
+            pose.ResetBodyPresentation(preserveTorsoPose: true);
             RestoreBody();
             player.SetRagdoll(true);
             EnableFreeRagdoll();
